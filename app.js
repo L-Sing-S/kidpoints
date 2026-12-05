@@ -74,14 +74,17 @@ function normalize(d) {
     .map(p => ({ id: String(p.id || uid()), kid: String(p.kid), game: String(p.game), date: p.date, ts: Number(p.ts) || 0, cost: Math.max(0, Number(p.cost) || 0) }));
   return o;
 }
-let S;
+let S, REMOTE = false;
 function load() {
   try { const t = localStorage.getItem(KEY); S = normalize(t ? JSON.parse(t) : null); }
   catch (e) { S = defaults(); setTimeout(() => toast('讀取資料失敗，已用預設值'), 300); }
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
-  catch (e) { toast('儲存失敗：手機空間不足或瀏覽器限制'); return false; }
+  let ok = true;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('儲存失敗：手機空間不足或瀏覽器限制'); ok = false; }
+  if (!REMOTE && window.KP_SYNC) { try { KP_SYNC.push(S); } catch (e) { console.error(e); } }
+  return ok;
 }
 const gcfg = id => Object.assign({}, GAME_DEF, S.games[id] || {});
 const kidById = id => S.kids.find(k => k.id === id);
@@ -306,7 +309,7 @@ function reportScore(g, v) {
   return { newBest: true, prev, best: v, bonus };
 }
 function endGame(msg) {
-  if (!gx) return; const g = gx; gx = null;
+  if (!gx) return; const g = gx; gx = null; pendingRefresh = false;
   clearInterval(g.timer); try { g.cleanup && g.cleanup(); } catch (e) {}
   g.el.remove(); render(); if (msg) toast(msg);
 }
@@ -356,7 +359,8 @@ function vAdmin() {
           <label>每次分鐘<input type="number" inputmode="numeric" min="0" max="120" value="${c.minutes}" data-f="gmin" data-id="${id}"></label></div>
         <div class="l3"><label>破紀錄獎勵<input type="number" inputmode="numeric" min="0" max="99" value="${c.bonus}" data-f="gbonus" data-id="${id}"></label><label>獎勵每天上限<input type="number" inputmode="numeric" min="0" max="99" value="${c.bonusPerDay}" data-f="gbday" data-id="${id}"></label><span></span></div>
         <span class="mute">次數、分鐘、上限填 0 代表不限制；破紀錄獎勵填 0 代表關閉</span></div>`; }).join('') || '<p class="mute">沒有安裝小遊戲</p>'}</section>
-    <section class="card sec"><h3>資料備份</h3><p class="mute" style="margin-top:-6px">資料只存在這支手機。上次備份：${bk}</p>
+    ${window.KP_SYNC ? KP_SYNC.adminHTML() : ''}
+    <section class="card sec"><h3>資料備份</h3><p class="mute" style="margin-top:-6px">${window.KP_SYNC && KP_SYNC.isOn() ? '已開啟雲端同步，備份檔可當作額外保險' : '資料只存在這支手機'}。上次備份：${bk}</p>
       <div class="row"><button class="btn" data-a="export">下載備份檔</button><button class="btn ghost" data-a="import">從備份還原</button></div>
       <input type="file" id="impf" accept=".json,application/json" class="hidden"></section>
     <section class="card sec"><h3>家長密碼</h3><form id="pinchg" class="row" style="margin-top:0"><input id="np" type="password" inputmode="numeric" maxlength="8" placeholder="新密碼 4–8 位數字" style="flex:1" aria-label="新密碼"><button class="btn" type="submit">更改</button></form></section>
@@ -413,8 +417,8 @@ const A = {
     toast('備份檔已下載到「下載」資料夾'); render();
   },
   import: () => document.getElementById('impf').click(),
-  clearrec: () => ask('清除紀錄', '會刪除所有小孩的點數與遊戲紀錄，名字和設定會保留。建議先下載備份。', '清除', () => { S.recs = []; S.plays = []; save(); render(); toast('已清除'); }, true),
-  reset: () => ask('全部重設', '所有資料、設定與密碼都會回到初始狀態，無法復原。建議先下載備份。', '全部重設', () => { S = defaults(); save(); ui.until = 0; ui.kid = null; renderPick(); toast('已重設'); }, true)
+  clearrec: () => ask('清除紀錄', '會刪除所有小孩的點數與遊戲紀錄，名字和設定會保留。' + (window.KP_SYNC && KP_SYNC.isOn() ? '<b>所有手機都會一起清除。</b>' : '') + '建議先下載備份。', '清除', () => { S.recs = []; S.plays = []; save(); render(); toast('已清除'); }, true),
+  reset: () => ask('全部重設', '所有資料、設定與密碼都會回到初始狀態，無法復原。' + (window.KP_SYNC && KP_SYNC.isOn() ? '<b>已開啟雲端同步，所有手機的資料都會一起被清除。</b>' : '') + '建議先下載備份。', '全部重設', () => { S = defaults(); save(); ui.until = 0; ui.kid = null; renderPick(); toast('已重設'); }, true)
 };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-a]'); if (!el) return;
@@ -475,6 +479,21 @@ function doImport(inp) {
 }
 window.addEventListener('keydown', e => { if (e.key === 'Escape') { if (gx) endGame(); else closeSheet(); } });
 
+/* ---------- 雲端同步用 ---------- */
+let pendingRefresh = false;
+function refresh() {
+  if (gx) { pendingRefresh = true; return; }
+  const a = document.activeElement;
+  if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.closest('main,.sheet')) {
+    if (!pendingRefresh) { pendingRefresh = true; a.addEventListener('blur', () => setTimeout(() => { if (pendingRefresh) { pendingRefresh = false; refresh(); } }, 50), { once: true }); }
+    return;
+  }
+  pendingRefresh = false;
+  if (!ui.kid) return renderPick();
+  if (!kidById(ui.kid)) { ui.kid = null; closeSheet(); return renderPick(); }
+  const d = ui.day; render(); if (d && sheetEl) { ui.day = d; drawDay(); }
+}
+
 /* ---------- 對外介面 ---------- */
 window.KP = {
   registerGame(g) {
@@ -514,6 +533,21 @@ window.KP = {
     },
     esc
   },
+  state: () => S,
+  /* 雲端資料到達：取代本機資料（本機備份時間保留），不再回傳雲端 */
+  applyRemote(obj) {
+    const lb = S ? S.lastBackup : null;
+    REMOTE = true;
+    try {
+      S = normalize(Object.assign({}, obj, { lastBackup: lb }));
+      GAMES.forEach(g => { if (g.defaults && !S.games[g.id]) S.games[g.id] = Object.assign({}, GAME_DEF, g.defaults); });
+      save();
+    } finally { REMOTE = false; }
+    refresh();
+  },
+  refresh,
+  toast: m => toast(m),
+  isParent: () => isParent(),
   boot() {
     load();
     GAMES.forEach(g => { if (g.defaults && !S.games[g.id]) S.games[g.id] = Object.assign({}, GAME_DEF, g.defaults); });
@@ -521,6 +555,7 @@ window.KP = {
     renderPick();
     try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (window.KP_SYNC) KP_SYNC.start();
   }
 };
 })();

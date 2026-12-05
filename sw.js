@@ -1,7 +1,7 @@
 /* 離線快取。每次更新程式檔後，把 VERSION 數字加 1，手機才會抓新版。 */
-const VERSION = 'kidpoints-v4';
+const VERSION = 'kidpoints-v5';
 const FILES = [
-  './', './index.html', './app.js', './manifest.json',
+  './', './index.html', './app.js', './sync.js', './cloud-config.js', './manifest.json',
   './games/memory.js', './games/mole.js', './games/fire-ring.js', './games/seal-catch.js',
   './games/sky-shooter.js', './games/dino-data.js', './games/dino.js',
   './games/dino-img/brachio.webp', './games/dino-img/brachio-s.webp',
@@ -24,6 +24,9 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  const u = new URL(e.request.url);
+  // 只快取 App 自己的檔案和 Firebase 程式庫；Firebase 的資料連線不經過快取
+  if (u.origin !== self.location.origin && u.hostname !== 'www.gstatic.com') return;
   // 先用網路抓最新版，沒網路時用快取
   e.respondWith(
     fetch(e.request).then(r => {
